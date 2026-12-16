@@ -400,8 +400,8 @@ class Collector:
     def collect(self) -> dict[str, Any]:
         now = time.time()
         container = container_state(self.settings.container)
-        core = core_state(self.settings.container) if container["running"] else core_state("__not_running__")
-        resources = resource_state(self.settings.container) if container["running"] else resource_state("__not_running__")
+        core = core_state(self.settings.container) if container["running"] else {"online": False, "ledger": 0, "protocol": 0, "state": "Unavailable", "detail": "", "target": None, "checkpoints_left": None, "peers": 0, "build": "Unknown", "network": "Unknown", "error": "Container is not running"}
+        resources = resource_state(self.settings.container) if container["running"] else {"cpu": 0.0, "memory": "unavailable", "memory_percent": 0.0, "net_in": 0.0, "net_out": 0.0, "block": "unavailable", "pids": 0}
         session = container["started"] if container["running"] else None
         if session != self.session or not core["online"] or core["ledger"] <= 0:
             self.samples.clear()
@@ -465,8 +465,8 @@ class Dashboard:
     def __init__(self) -> None:
         import gi
         gi.require_version("Gtk", "4.0")
-        from gi.repository import Gio, GLib, Gtk
-        self.Gtk, self.GLib = Gtk, GLib
+        from gi.repository import Gio, GLib, Gtk, Pango
+        self.Gtk, self.GLib, self.Pango = Gtk, GLib, Pango
         self.app = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.app.connect("activate", self.activate)
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="galexie-progress")
@@ -476,7 +476,8 @@ class Dashboard:
 
     def label(self, text: str = "", *classes: str, xalign: float = 0) -> Any:
         item = self.Gtk.Label(label=text, xalign=xalign)
-        item.set_wrap(True)
+        item.set_ellipsize(self.Pango.EllipsizeMode.END)
+        item.set_max_width_chars(72)
         for name in classes:
             item.add_css_class(name)
         return item
@@ -491,7 +492,7 @@ class Dashboard:
         Gtk.StyleContext.add_provider_for_display(Gtk.Widget.get_display(Gtk.Window()), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.window = Gtk.ApplicationWindow(application=app, title=APP_NAME)
         self.window.set_default_size(1180, 820); self.window.set_size_request(860, 640)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
         shell = self.box(spacing=16); shell.add_css_class("shell"); scroll.set_child(shell); self.window.set_child(scroll)
         shell.append(self.header()); shell.append(self.hero()); shell.append(self.metrics()); shell.append(self.pipeline())
         lower = self.box(False, 14, homogeneous=True); lower.append(self.resources()); lower.append(self.activity()); shell.append(lower)

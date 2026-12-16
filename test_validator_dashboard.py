@@ -129,6 +129,18 @@ class DashboardMetricsTests(unittest.TestCase):
         self.assertIsNone(result["progress"])
         self.assertNotEqual(result["detail"], "Ledger stream is current")
 
+    def test_log_observer_waits_for_complete_lines(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "core.log"
+            log.write_text("2026-08-12T14:00:00.000 GTEST [History INFO] Starting cat")
+            observer = dashboard.CoreLogObserver(dashboard.Settings(core_log=log))
+            core = {"state": "Catching up", "synced": False}
+            self.assertEqual(observer.collect(core, {})["catchup_runs"], 0)
+            with log.open("a") as stream:
+                stream.write("chup\n")
+            self.assertEqual(observer.collect(core, {})["catchup_runs"], 1)
+            self.assertEqual(observer.collect(core, {})["catchup_runs"], 1)
+
     def test_log_observer_exposes_active_reconstruction_progress(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
