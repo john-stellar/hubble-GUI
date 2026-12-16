@@ -106,7 +106,7 @@ def _core_status(url: str) -> dict[str, Any]:
             "status_detail": status_detail,
             "synced": state.lower().startswith("synced"),
             "ledger": int(ledger.get("num") or 0),
-            "ledger_age": int(ledger.get("age") or 0),
+            "ledger_age": int(ledger["age"]) if ledger.get("age") is not None else None,
             "ledger_hash": str(ledger.get("hash") or ""),
             "peers": int(peers.get("authenticated_count") or 0),
             "build": str(info.get("build") or "Unknown"),
@@ -123,7 +123,7 @@ def _core_status(url: str) -> dict[str, Any]:
     except Exception as exc:
         return {
             "online": False, "state": "Unavailable", "status_detail": "", "synced": False,
-            "ledger": 0, "ledger_age": 0, "ledger_hash": "", "peers": 0,
+            "ledger": 0, "ledger_age": None, "ledger_hash": "", "peers": 0,
             "build": "Unknown", "protocol": 0, "network": "Unknown network",
             "started_on": "", "node_id": "Unknown", "quorum_phase": "Unknown",
             "quorum_lag_ms": 0, "transitive_nodes": 0,
@@ -181,15 +181,15 @@ def _transaction_status(core_url: str) -> dict[str, Any]:
         catchup = metric("ledger.catchup.duration")
         return {
             "online": True,
-            "rate_1m": float(relevant.get("1_min_rate") or applied.get("1_min_rate") or 0),
-            "rate_5m": float(relevant.get("5_min_rate") or applied.get("5_min_rate") or 0),
-            "average_per_ledger": float(ledger_transactions.get("mean") or 0),
-            "last_ledger": int(ledger_transactions.get("100%") or 0),
-            "pending": pending,
-            "applied_total": int(applied.get("count") or 0),
-            "received_total": int(received.get("count") or 0),
-            "apply_p95_ms": float(applied.get("95%") or 0),
-            "ledger_age": int(metric("ledger.age.current-seconds").get("count") or 0),
+            "rate_1m": float(relevant["1_min_rate"]) if "1_min_rate" in relevant else None,
+            "rate_5m": float(relevant["5_min_rate"]) if "5_min_rate" in relevant else None,
+            "average_per_ledger": float(ledger_transactions["mean"]) if "mean" in ledger_transactions else None,
+            "last_ledger": int(ledger_transactions["100%"]) if "100%" in ledger_transactions else None,
+            "pending": pending if any(f"herder.pending-{prefix}txs.age{age}" in metrics for prefix in ("", "soroban-") for age in range(4)) else None,
+            "applied_total": int(applied["count"]) if "count" in applied else None,
+            "received_total": int(received["count"]) if "count" in received else None,
+            "apply_p95_ms": float(applied["95%"]) if "95%" in applied else None,
+            "ledger_age": int(metric("ledger.age.current-seconds")["count"]) if "count" in metric("ledger.age.current-seconds") else None,
             "catchup_runs": int(catchup.get("count") or 0),
             "catchup_mean_ms": float(catchup.get("mean") or 0),
             "history_checks": int(metric("history.check.success").get("count") or 0),
@@ -200,10 +200,10 @@ def _transaction_status(core_url: str) -> dict[str, Any]:
         }
     except Exception as exc:
         return {
-            "online": False, "rate_1m": 0.0, "rate_5m": 0.0,
-            "average_per_ledger": 0.0, "last_ledger": 0, "pending": 0,
-            "applied_total": 0, "received_total": 0, "apply_p95_ms": 0.0,
-            "ledger_age": 0, "catchup_runs": 0, "catchup_mean_ms": 0.0,
+            "online": False, "rate_1m": None, "rate_5m": None,
+            "average_per_ledger": None, "last_ledger": None, "pending": None,
+            "applied_total": None, "received_total": None, "apply_p95_ms": None,
+            "ledger_age": None, "catchup_runs": 0, "catchup_mean_ms": 0.0,
             "history_checks": 0, "history_failures": 0,
             "bucketlist_bytes": 0, "archive_bytes": 0,
             "error": str(exc),
@@ -441,7 +441,10 @@ class CoreLogObserver:
         config = self._configuration()
         state = core["state"]
         lowered = f"{state} {core.get('status_detail', '')}".lower()
-        if "catch" in lowered:
+        if not core.get("online", True):
+            phase = "Unavailable"
+            active = False
+        elif "catch" in lowered:
             phase = self._stage
             active = True
         elif "backfill" in lowered:
@@ -461,7 +464,7 @@ class CoreLogObserver:
             **config,
             "phase": phase,
             "active": active,
-            "detail": core.get("status_detail") or (self._detail if active else "Ledger stream is current"),
+            "detail": core.get("status_detail") or (self._detail if active else ("Ledger stream is current" if core["synced"] else "Core is not synchronized")),
             "progress": progress,
             "target_ledger": self._target_ledger,
             "catchup_runs": self._catchup_runs,
@@ -744,7 +747,7 @@ class DashboardApp:
         self.network_metrics = {}
         for key, title in (
             ("node", "Node identity"),
-            ("rate", "Transactions / sec"),
+            ("rate", "Relevant overlay tx / sec"),
             ("ledger_txs", "Average tx / ledger"),
             ("pending", "Pending pool"),
         ):
@@ -960,13 +963,15 @@ class DashboardApp:
         self.recovery_metrics["phase"][0].set_text(recovery["phase"])
         self.recovery_metrics["phase"][1].set_text(core["state"])
         self.recovery_metrics["mode"][0].set_text(recovery["mode"])
-        self.recovery_metrics["mode"][1].set_text("Does not vote" if not recovery["is_validator"] else "Participates in SCP")
+        self.recovery_metrics["mode"][1].set_text("Configuration unavailable" if recovery["error"] else ("Participates in SCP" if recovery["is_validator"] else "Does not vote"))
         self.recovery_metrics["policy"][0].set_text(recovery["catchup_policy"])
-        policy_note = "Backfill disabled" if not recovery["catchup_complete"] else "Full history retained"
+        policy_note = "Configuration unavailable" if recovery["error"] else ("Complete catchup configured" if recovery["catchup_complete"] else "Recent catchup configured")
         self.recovery_metrics["policy"][1].set_text(policy_note)
-        ledger_age = transactions.get("ledger_age", core["ledger_age"])
-        self.recovery_metrics["freshness"][0].set_text(f"{ledger_age}s")
-        self.recovery_metrics["freshness"][1].set_text("Current" if ledger_age < 15 else "Lagging")
+        ledger_age = core.get("ledger_age") if core.get("online") else None
+        if ledger_age is None and core.get("online") and transactions.get("online"):
+            ledger_age = transactions.get("ledger_age")
+        self.recovery_metrics["freshness"][0].set_text("Unavailable" if ledger_age is None else f"{ledger_age}s")
+        self.recovery_metrics["freshness"][1].set_text("Unknown" if ledger_age is None else ("Current" if ledger_age < 15 else "Lagging"))
         progress = recovery["progress"]
         if progress is None:
             self.recovery_progress.set_fraction(0)
@@ -993,12 +998,16 @@ class DashboardApp:
         )
         self.network_metrics["node"][0].set_text(core["node_id"])
         self.network_metrics["node"][1].set_text(f"Protocol {core['protocol']}  ·  {core['quorum_phase']}")
-        self.network_metrics["rate"][0].set_text(f"{transactions['rate_1m']:.1f}")
-        self.network_metrics["rate"][1].set_text(f"{transactions['rate_5m']:.1f} over 5 min")
-        self.network_metrics["ledger_txs"][0].set_text(f"{transactions['average_per_ledger']:.0f}")
-        self.network_metrics["ledger_txs"][1].set_text(f"{transactions['last_ledger']:,} recent maximum")
-        self.network_metrics["pending"][0].set_text(f"{transactions['pending']:,}")
-        self.network_metrics["pending"][1].set_text(f"{transactions['applied_total']:,} applied total")
+        def metric_text(key: str, fmt: str, suffix: str = "") -> str:
+            value = transactions.get(key) if transactions.get("online") else None
+            return "Unavailable" if value is None else format(value, fmt) + suffix
+
+        self.network_metrics["rate"][0].set_text(metric_text("rate_1m", ".1f"))
+        self.network_metrics["rate"][1].set_text(metric_text("rate_5m", ".1f", " over 5 min"))
+        self.network_metrics["ledger_txs"][0].set_text(metric_text("average_per_ledger", ".0f"))
+        self.network_metrics["ledger_txs"][1].set_text(metric_text("last_ledger", ",", " recent maximum"))
+        self.network_metrics["pending"][0].set_text(metric_text("pending", ","))
+        self.network_metrics["pending"][1].set_text(metric_text("applied_total", ",", " applied total"))
         intersection = "quorum intersection" if core["quorum_intersection"] else "intersection unchecked"
         self.node_summary.set_text(
             f"{core['build']}  ·  {core['transitive_nodes']} transitive nodes  ·  "

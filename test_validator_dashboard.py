@@ -119,6 +119,16 @@ class DashboardMetricsTests(unittest.TestCase):
         self.assertEqual(result["archive_successes"], 1)
         self.assertTrue(result["last_finished"])
 
+    def test_log_observer_does_not_claim_offline_core_is_current(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            observer = dashboard.CoreLogObserver(dashboard.Settings(
+                core_log=root / "missing.log", core_config=root / "missing.cfg"))
+            result = observer.collect({"online": False, "state": "Unavailable", "synced": False}, {})
+        self.assertEqual(result["phase"], "Unavailable")
+        self.assertIsNone(result["progress"])
+        self.assertNotEqual(result["detail"], "Ledger stream is current")
+
     def test_log_observer_exposes_active_reconstruction_progress(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -133,6 +143,22 @@ class DashboardMetricsTests(unittest.TestCase):
         self.assertEqual(result["phase"], "State reconstruction")
         self.assertEqual(result["progress"], 75)
         self.assertTrue(result["active"])
+
+    def test_missing_transaction_metrics_are_not_zero_or_apply_rate(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"metrics": {
+            "ledger.transaction.apply": {"1_min_rate": 42, "count": 0},
+        }}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            result = dashboard._transaction_status("http://example.test/info")
+        self.assertIsNone(result["rate_1m"])
+        self.assertIsNone(result["pending"])
+        self.assertEqual(result["applied_total"], 0)
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            result = dashboard._transaction_status("http://example.test/info")
+        self.assertFalse(result["online"])
+        self.assertIsNone(result["applied_total"])
 
     def test_container_status_includes_restart_count(self):
         completed = mock.MagicMock(returncode=0, stdout='{"Status":"running","Running":true,"Error":""}|3\n', stderr="")

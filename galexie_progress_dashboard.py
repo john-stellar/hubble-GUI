@@ -26,7 +26,6 @@ APP_NAME = "Galexie History Progress"
 REFRESH_SECONDS = 5
 SLOW_REFRESH_SECONDS = 60
 START_LEDGER = 2
-FALLBACK_TARGET = 63_942_911
 
 
 class Settings:
@@ -180,7 +179,8 @@ def parse_size(text: str) -> float:
         return 0.0
     units = {"B": 0, "KB": 1, "KIB": 1, "MB": 2, "MIB": 2, "GB": 3, "GIB": 3,
              "TB": 4, "TIB": 4, "PB": 5, "PIB": 5, "EB": 6, "EIB": 6}
-    return float(match.group(1)) * (1024 ** units[match.group(2).upper()])
+    unit = match.group(2).upper()
+    return float(match.group(1)) * ((1024 if "I" in unit else 1000) ** units[unit])
 
 
 def run(command: list[str], timeout: float = 4.0) -> str:
@@ -252,18 +252,19 @@ def core_state(container: str) -> dict[str, Any]:
         peers = payload.get("peers") or {}
         status = payload.get("status") or []
         detail = " · ".join(map(str, status)) if isinstance(status, list) else str(status)
-        target = int((re.search(r"Catching up to ledger (\d+)", detail) or [None, FALLBACK_TARGET])[1])
+        target_match = re.search(r"Catching up to ledger (\d+)", detail)
+        target = int(target_match.group(1)) if target_match else None
         left_match = re.search(r"num checkpoints left to apply:(\d+)", detail)
         return {
             "online": True, "ledger": int(ledger.get("num") or 0), "protocol": int(ledger.get("version") or 0),
             "state": str(payload.get("state") or "Unknown"), "detail": detail, "target": target,
-            "checkpoints_left": int(left_match.group(1)) if left_match else 0,
+            "checkpoints_left": int(left_match.group(1)) if left_match else None,
             "peers": int(peers.get("authenticated_count") or 0), "build": str(payload.get("build") or "Unknown"),
             "network": str(payload.get("network") or "Unknown"), "error": None,
         }
     except Exception as exc:
         return {"online": False, "ledger": 0, "protocol": 0, "state": "Unavailable", "detail": "",
-                "target": FALLBACK_TARGET, "checkpoints_left": 0, "peers": 0, "build": "Unknown",
+                "target": None, "checkpoints_left": None, "peers": 0, "build": "Unknown",
                 "network": "Unknown", "error": str(exc)}
 
 
@@ -377,10 +378,21 @@ def recent_activity(container: str) -> dict[str, Any]:
     return {"archives": archives[-6:], "events": events[-8:][::-1]}
 
 
+def import_progress(ledger: int, target: int | None, rate: float) -> tuple[float | None, float | None]:
+    if target is None or target < START_LEDGER or ledger < START_LEDGER:
+        return None, None
+    if target == START_LEDGER:
+        return 1.0, 0.0
+    progress = min(max((ledger - START_LEDGER) / (target - START_LEDGER), 0), 1)
+    remaining = max(target - ledger, 0)
+    return progress, (remaining / rate if rate > 0 else (0.0 if remaining == 0 else None))
+
+
 class Collector:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or Settings()
         self.samples: deque[tuple[float, int, float]] = deque(maxlen=36)
+        self.session: str | None = None
         self.slow: dict[str, Any] | None = None
         self.slow_at = 0.0
         self.runtime = RuntimeStore(self.settings.runtime_state)
@@ -390,9 +402,16 @@ class Collector:
         container = container_state(self.settings.container)
         core = core_state(self.settings.container) if container["running"] else core_state("__not_running__")
         resources = resource_state(self.settings.container) if container["running"] else resource_state("__not_running__")
-        self.samples.append((now, core["ledger"], resources["net_in"]))
+        session = container["started"] if container["running"] else None
+        if session != self.session or not core["online"] or core["ledger"] <= 0:
+            self.samples.clear()
+        self.session = session
+        if container["running"] and core["online"] and core["ledger"] > 0:
+            if self.samples and (core["ledger"] < self.samples[-1][1] or resources["net_in"] < self.samples[-1][2]):
+                self.samples.clear()
+            self.samples.append((time.monotonic(), core["ledger"], resources["net_in"]))
         ledger_rate = network_rate = 0.0
-        valid = [sample for sample in self.samples if sample[1] > 0]
+        valid = list(self.samples)
         if len(valid) > 1 and valid[-1][0] > valid[0][0]:
             elapsed = valid[-1][0] - valid[0][0]
             ledger_rate = max((valid[-1][1] - valid[0][1]) / elapsed, 0)
@@ -401,9 +420,8 @@ class Collector:
             self.slow = {"output": output_state(self.settings.output), "archive_disk": disk_state(self.settings.archive_disk),
                          "scratch_disk": disk_state(self.settings.scratch_disk), "activity": recent_activity(self.settings.container)}
             self.slow_at = now
-        target = max(core["target"], 1)
-        progress = min(max((core["ledger"] - START_LEDGER) / (target - START_LEDGER), 0), 1)
-        eta = (target - core["ledger"]) / ledger_rate if ledger_rate > 0 else 0
+        target = core["target"]
+        progress, eta = import_progress(core["ledger"], target, ledger_rate) if core["online"] else (None, None)
         identities = validator_identities(self.settings.validator_config)
         return {"timestamp": now, "elapsed": self.runtime.update(container, now),
                 "session_elapsed": container_runtime(container, now),
@@ -546,9 +564,12 @@ class Dashboard:
         stamp = dt.datetime.fromtimestamp(data["timestamp"]).strftime("%I:%M:%S %p").lstrip("0")
         self.updated.set_text(f"Live read-only telemetry · updated {stamp} · every {REFRESH_SECONDS}s")
         self.set_badge("Import running" if container["running"] else "Import stopped", container["running"])
-        self.current.set_text(f"{core['ledger']:,}"); self.range.set_text(f"LEDGER {START_LEDGER:,}  →  {core['target']:,}")
-        self.percent.set_text(f"{data['progress'] * 100:.2f}%"); self.bar.set_fraction(data["progress"])
-        self.eta.set_text(f"Estimated remaining · {human_duration(data['eta'])}" if data["ledger_rate"] else "ETA · measuring live speed")
+        self.current.set_text(f"{core['ledger']:,}" if core["online"] else "Unavailable")
+        target_text = f"{core['target']:,}" if core["target"] is not None else "unknown"
+        self.range.set_text(f"LEDGER {START_LEDGER:,}  →  {target_text}")
+        self.percent.set_text("Unknown" if data["progress"] is None else f"{data['progress'] * 100:.2f}%")
+        self.bar.set_fraction(data["progress"] if data["progress"] is not None else 0)
+        self.eta.set_text("ETA · unavailable" if data["eta"] is None else ("Complete" if data["eta"] == 0 else f"Estimated remaining · {human_duration(data['eta'])}"))
         elapsed_label = "Total elapsed" if container["running"] else "Accumulated runtime"
         self.elapsed.set_text(
             f"{elapsed_label} · {elapsed_counter(data['elapsed'])}  ·  "
@@ -556,8 +577,8 @@ class Dashboard:
         )
         self.detail.set_text(core["detail"] or core["error"] or core["state"])
         self.metric["rate"][0].set_text(f"{data['ledger_rate']:,.0f}/s" if data["ledger_rate"] else "measuring")
-        self.metric["rate"][1].set_text("rolling rate since dashboard opened")
-        self.metric["checkpoints"][0].set_text(f"{core['checkpoints_left']:,}"); self.metric["checkpoints"][1].set_text("64 ledgers per checkpoint")
+        self.metric["rate"][1].set_text("rolling rate within current container session")
+        self.metric["checkpoints"][0].set_text(f"{core['checkpoints_left']:,}" if core["checkpoints_left"] is not None else "Unknown"); self.metric["checkpoints"][1].set_text("64 ledgers per checkpoint")
         self.metric["batches"][0].set_text(f"{output['count']:,}"); self.metric["batches"][1].set_text(f"{human_bytes(output['bytes'])} written")
         self.metric["network"][0].set_text(f"{human_bytes(data['network_rate'])}/s" if data["network_rate"] else "measuring")
         self.metric["network"][1].set_text(f"{human_bytes(data['resources']['net_in'])} total received")

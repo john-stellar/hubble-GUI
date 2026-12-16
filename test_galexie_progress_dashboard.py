@@ -9,7 +9,19 @@ import galexie_progress_dashboard as dashboard
 class GalexieProgressTests(unittest.TestCase):
     def test_parse_size_handles_docker_units(self):
         self.assertEqual(dashboard.parse_size("1.5GiB"), 1.5 * 1024**3)
-        self.assertEqual(dashboard.parse_size("30.5GB"), 30.5 * 1024**3)
+        self.assertEqual(dashboard.parse_size("30.5GB"), 30.5 * 1000**3)
+
+    def test_progress_requires_known_target_and_handles_genesis(self):
+        self.assertEqual(dashboard.import_progress(100, None, 10), (None, None))
+        self.assertEqual(dashboard.import_progress(2, 2, 0), (1.0, 0.0))
+        self.assertEqual(dashboard.import_progress(102, 202, 10), (0.5, 10.0))
+        self.assertEqual(dashboard.import_progress(203, 202, 10), (1.0, 0.0))
+
+    def test_core_state_does_not_invent_a_target(self):
+        with mock.patch.object(dashboard, "docker_json", return_value={"info": {"ledger": {"num": 100}}}):
+            result = dashboard.core_state("test-container")
+        self.assertIsNone(result["target"])
+        self.assertIsNone(result["checkpoints_left"])
 
     def test_human_duration(self):
         self.assertEqual(dashboard.human_duration(90061), "1d 1h")
