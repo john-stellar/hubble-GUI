@@ -368,6 +368,8 @@ class CoreLogObserver:
         if start:
             self._catchup_runs += 1
             self._stage = "Catchup starting"
+            self._detail = "Waiting for checkpoint confirmation"
+            self._target_ledger = 0
             self._progress = 0
             self._add_event(timestamp, "catchup", "Catchup started", "Waiting for checkpoint confirmation")
 
@@ -427,11 +429,16 @@ class CoreLogObserver:
                 self._position = 0
             with self.settings.core_log.open("r", encoding="utf-8", errors="replace") as stream:
                 stream.seek(self._position)
-                line = stream.readline()
-                while line:
-                    self._parse_line(line)
+                while True:
+                    position = stream.tell()
                     line = stream.readline()
-                self._position = stream.tell()
+                    if not line:
+                        self._position = stream.tell()
+                        break
+                    if not line.endswith("\n"):
+                        self._position = position
+                        break
+                    self._parse_line(line)
             return None
         except Exception as exc:
             return str(exc)
