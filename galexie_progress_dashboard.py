@@ -478,6 +478,8 @@ class Dashboard:
         item = self.Gtk.Label(label=text, xalign=xalign)
         item.set_ellipsize(self.Pango.EllipsizeMode.END)
         item.set_max_width_chars(72)
+        if text:
+            item.set_tooltip_text(text)
         for name in classes:
             item.add_css_class(name)
         return item
@@ -518,7 +520,7 @@ class Dashboard:
 
     def metrics(self) -> Any:
         row = self.box(False, 12, homogeneous=True); self.metric = {}
-        for key, title in (("rate", "Replay velocity"), ("checkpoints", "Checkpoints left"), ("batches", "64-ledger files"), ("network", "Archive receive")):
+        for key, title in (("rate", "Replay velocity"), ("checkpoints", "Checkpoints left"), ("batches", "64-ledger files"), ("network", "Container receive")):
             card, value, note = self.metric_card(title); self.metric[key] = (value, note); row.append(card)
         return row
 
@@ -563,8 +565,9 @@ class Dashboard:
     def render(self, data: dict[str, Any]) -> None:
         core, container, output = data["core"], data["container"], data["output"]
         stamp = dt.datetime.fromtimestamp(data["timestamp"]).strftime("%I:%M:%S %p").lstrip("0")
-        self.updated.set_text(f"Live read-only telemetry · updated {stamp} · every {REFRESH_SECONDS}s")
-        self.set_badge("Import running" if container["running"] else "Import stopped", container["running"])
+        self.updated.set_text(f"Read-only telemetry · updated {stamp} · polls every {REFRESH_SECONDS}s")
+        status = "Container unavailable" if container["status"] == "unavailable" else ("Import running" if container["running"] else "Import stopped")
+        self.set_badge(status, container["running"] and core["online"])
         self.current.set_text(f"{core['ledger']:,}" if core["online"] else "Unavailable")
         target_text = f"{core['target']:,}" if core["target"] is not None else "unknown"
         self.range.set_text(f"LEDGER {START_LEDGER:,}  →  {target_text}")

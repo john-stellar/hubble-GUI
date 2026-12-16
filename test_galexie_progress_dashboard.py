@@ -17,6 +17,23 @@ class GalexieProgressTests(unittest.TestCase):
         self.assertEqual(dashboard.import_progress(102, 202, 10), (0.5, 10.0))
         self.assertEqual(dashboard.import_progress(203, 202, 10), (1.0, 0.0))
 
+    def test_stopped_container_does_not_query_core_or_stats(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = dashboard.Settings()
+            settings.runtime_state = dashboard.Path(temp) / "runtime.json"
+            collector = dashboard.Collector(settings)
+            collector.slow = {"output": {}, "archive_disk": {}, "scratch_disk": {}, "activity": {}}
+            collector.slow_at = dashboard.time.time()
+            collector.samples.append((1, 100, 200))
+            state = {"running": False, "status": "exited", "started": "", "finished": ""}
+            with mock.patch.object(dashboard, "container_state", return_value=state), mock.patch.object(dashboard, "core_state") as core, mock.patch.object(dashboard, "resource_state") as resources, mock.patch.object(dashboard, "validator_identities", return_value={}):
+                result = collector.collect()
+            core.assert_not_called()
+            resources.assert_not_called()
+            self.assertIsNone(result["progress"])
+            self.assertEqual(result["ledger_rate"], 0)
+            self.assertFalse(collector.samples)
+
     def test_core_state_does_not_invent_a_target(self):
         with mock.patch.object(dashboard, "docker_json", return_value={"info": {"ledger": {"num": 100}}}):
             result = dashboard.core_state("test-container")
