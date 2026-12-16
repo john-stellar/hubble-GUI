@@ -169,21 +169,21 @@ def _transaction_status(core_url: str) -> dict[str, Any]:
         received = metric("overlay.recv-transaction.count")
         return {
             "online": True,
-            "rate_1m": float(relevant.get("1_min_rate") or applied.get("1_min_rate") or 0),
-            "rate_5m": float(relevant.get("5_min_rate") or applied.get("5_min_rate") or 0),
-            "average_per_ledger": float(ledger_transactions.get("mean") or 0),
-            "last_ledger": int(ledger_transactions.get("100%") or 0),
-            "pending": pending,
-            "applied_total": int(applied.get("count") or 0),
-            "received_total": int(received.get("count") or 0),
-            "apply_p95_ms": float(applied.get("95%") or 0),
+            "rate_1m": float(relevant["1_min_rate"]) if "1_min_rate" in relevant else None,
+            "rate_5m": float(relevant["5_min_rate"]) if "5_min_rate" in relevant else None,
+            "average_per_ledger": float(ledger_transactions["mean"]) if "mean" in ledger_transactions else None,
+            "last_ledger": int(ledger_transactions["100%"]) if "100%" in ledger_transactions else None,
+            "pending": pending if any(f"herder.pending-{prefix}txs.age{age}" in metrics for prefix in ("", "soroban-") for age in range(4)) else None,
+            "applied_total": int(applied["count"]) if "count" in applied else None,
+            "received_total": int(received["count"]) if "count" in received else None,
+            "apply_p95_ms": float(applied["95%"]) if "95%" in applied else None,
             "error": None,
         }
     except Exception as exc:
         return {
-            "online": False, "rate_1m": 0.0, "rate_5m": 0.0,
-            "average_per_ledger": 0.0, "last_ledger": 0, "pending": 0,
-            "applied_total": 0, "received_total": 0, "apply_p95_ms": 0.0,
+            "online": False, "rate_1m": None, "rate_5m": None,
+            "average_per_ledger": None, "last_ledger": None, "pending": None,
+            "applied_total": None, "received_total": None, "apply_p95_ms": None,
             "error": str(exc),
         }
 
@@ -539,7 +539,7 @@ class DashboardApp:
         self.network_metrics = {}
         for key, title in (
             ("node", "Node identity"),
-            ("rate", "Transactions / sec"),
+            ("rate", "Relevant overlay tx / sec"),
             ("ledger_txs", "Average tx / ledger"),
             ("pending", "Pending pool"),
         ):
@@ -689,12 +689,16 @@ class DashboardApp:
         )
         self.network_metrics["node"][0].set_text(core["node_id"])
         self.network_metrics["node"][1].set_text(f"Protocol {core['protocol']}  ·  {core['quorum_phase']}")
-        self.network_metrics["rate"][0].set_text(f"{transactions['rate_1m']:.1f}")
-        self.network_metrics["rate"][1].set_text(f"{transactions['rate_5m']:.1f} over 5 min")
-        self.network_metrics["ledger_txs"][0].set_text(f"{transactions['average_per_ledger']:.0f}")
-        self.network_metrics["ledger_txs"][1].set_text(f"{transactions['last_ledger']:,} recent maximum")
-        self.network_metrics["pending"][0].set_text(f"{transactions['pending']:,}")
-        self.network_metrics["pending"][1].set_text(f"{transactions['applied_total']:,} applied total")
+        def metric_text(key: str, fmt: str, suffix: str = "") -> str:
+            value = transactions.get(key) if transactions.get("online") else None
+            return "Unavailable" if value is None else format(value, fmt) + suffix
+
+        self.network_metrics["rate"][0].set_text(metric_text("rate_1m", ".1f"))
+        self.network_metrics["rate"][1].set_text(metric_text("rate_5m", ".1f", " over 5 min"))
+        self.network_metrics["ledger_txs"][0].set_text(metric_text("average_per_ledger", ".0f"))
+        self.network_metrics["ledger_txs"][1].set_text(metric_text("last_ledger", ",", " recent maximum"))
+        self.network_metrics["pending"][0].set_text(metric_text("pending", ","))
+        self.network_metrics["pending"][1].set_text(metric_text("applied_total", ",", " applied total"))
         intersection = "quorum intersection" if core["quorum_intersection"] else "intersection unchecked"
         self.node_summary.set_text(
             f"{core['build']}  ·  {core['transitive_nodes']} transitive nodes  ·  "

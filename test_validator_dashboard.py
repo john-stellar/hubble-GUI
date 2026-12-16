@@ -91,6 +91,22 @@ class DashboardMetricsTests(unittest.TestCase):
         self.assertEqual(result["pending"], 7)
         self.assertEqual(result["applied_total"], 1000)
 
+    def test_missing_transaction_metrics_are_not_zero_or_apply_rate(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"metrics": {
+            "ledger.transaction.apply": {"1_min_rate": 42, "count": 0},
+        }}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            result = dashboard._transaction_status("http://example.test/info")
+        self.assertIsNone(result["rate_1m"])
+        self.assertIsNone(result["pending"])
+        self.assertEqual(result["applied_total"], 0)
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            result = dashboard._transaction_status("http://example.test/info")
+        self.assertFalse(result["online"])
+        self.assertIsNone(result["applied_total"])
+
     def test_container_status_includes_restart_count(self):
         completed = mock.MagicMock(returncode=0, stdout='{"Status":"running","Running":true,"Error":""}|3\n', stderr="")
         with mock.patch("subprocess.run", return_value=completed):
