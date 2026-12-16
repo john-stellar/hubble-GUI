@@ -56,7 +56,7 @@ sudo apt install python3-gi gir1.2-gtk-4.0
 | --- | --- |
 | Core state, ledger, peers | `http://127.0.0.1:11626/info` |
 | Peer address, latency, uptime, version | `http://127.0.0.1:11626/peers` |
-| Transaction rate, queue, totals | `http://127.0.0.1:11626/metrics` |
+| Relevant overlay transaction rate, queue, applied totals | `http://127.0.0.1:11626/metrics` |
 | Catchup, reconstruction, fallback timeline | `/mnt/core/stellar/logs/stellar-core.log` |
 | Observation and backfill policy | `/mnt/core/stellar/config/stellar-core.cfg` |
 | Native exporter | `/proc` match for `stellar-core-metadata-exporter` |
